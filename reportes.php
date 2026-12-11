@@ -8,11 +8,15 @@ require_once __DIR__ . '/includes/reportes.php';
 $titulo       = 'Reportes';
 $paginaActiva = 'reportes';
 $usarTablas   = true;
-$usuario      = 'Encargado del comedor'; // luego: $_SESSION['nombre']
 
-// Filtros (por defecto: últimos 30 días)
+// Todos los roles pueden consultar reportes (del centro con el que trabajan)
+$usuario       = requiereSesion();
+$nombreUsuario = $usuario['nombre'];
+$idCentro      = idCentroActivo();
+
+// Filtros (por defecto: últimos 90 días)
 $tipo  = $_GET['tipo']  ?? 'consumo';
-$desde = $_GET['desde'] ?? fechaEnDias(-30);
+$desde = $_GET['desde'] ?? fechaEnDias(-90);
 $hasta = $_GET['hasta'] ?? date('Y-m-d');
 $error = $_GET['error'] ?? '';
 
@@ -26,7 +30,8 @@ if (($_GET['accion'] ?? '') === 'ver') {
 }
 
 $parametros = http_build_query(['tipo' => $tipo, 'desde' => $desde, 'hasta' => $hasta]);
-$guardados  = glob(__DIR__ . '/reportes_generados/*.txt') ?: [];
+// Solo los archivos del centro activo (el número de centro va en el nombre)
+$guardados  = glob(__DIR__ . '/reportes_generados/reporte_*_c' . $idCentro . '_*.txt') ?: [];
 
 require __DIR__ . '/includes/encabezado.php';
 ?>
@@ -84,7 +89,7 @@ require __DIR__ . '/includes/encabezado.php';
             </div>
         </div>
 
-        <pre id="reporte-texto" class="reporte-texto" hidden><?= e(reporteATexto($reporte, $usuario)) ?></pre>
+        <pre id="reporte-texto" class="reporte-texto" hidden><?= e(reporteATexto($reporte, $nombreUsuario)) ?></pre>
 
         <?php foreach ($reporte['secciones'] as $s): ?>
             <h3><?= e($s['titulo']) ?></h3>
@@ -155,7 +160,7 @@ require __DIR__ . '/includes/encabezado.php';
             <tbody>
                 <?php foreach ($guardados as $ruta): ?>
                     <tr>
-                        <td><a href="reportes_generados/<?= e(rawurlencode(basename($ruta))) ?>" download><?= e(basename($ruta)) ?></a></td>
+                        <td><a href="descargar_reporte.php?archivo=<?= e(rawurlencode(basename($ruta))) ?>"><?= e(basename($ruta)) ?></a></td>
                         <td data-order="<?= filemtime($ruta) ?>"><?= date('d/m/Y H:i', filemtime($ruta)) ?></td>
                         <td class="num" data-order="<?= filesize($ruta) ?>"><?= numero(filesize($ruta) / 1024, 1) ?> KB</td>
                     </tr>

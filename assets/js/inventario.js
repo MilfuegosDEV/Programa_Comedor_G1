@@ -1,53 +1,20 @@
+// Módulo de Inventario: los datos vienen de MySQL por medio de api/inventario.php
 
-const DIAS_ALERTA_VENCIMIENTO = 7;
-
-function diasParaVencer(fechaVencimiento){
-    let hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    let vence = new Date(fechaVencimiento + "T00:00:00");
-    return Math.round((vence - hoy) / 86400000);
-}
-
-// Devuelve una lista con las alertas de un registro de inventario
-function obtenerAlertas(item){
-    let producto = buscarProducto(item.id_producto);
-    let alertas = [];
-
-    if(item.cantidad_actual <= producto.stock_minimo){
-        alertas.push("Stock bajo");
-    }
-
-    if(item.fecha_vencimiento){
-        let dias = diasParaVencer(item.fecha_vencimiento);
-        if(dias < 0){
-            alertas.push("Vencido");
-        }else if(dias <= DIAS_ALERTA_VENCIMIENTO){
-            alertas.push("Por vencer (" + dias + " días)");
-        }
-    }
-
-    return alertas;
-}
-
-function crearCelda(texto){
-    let celda = document.createElement("td");
-    celda.textContent = texto;
-    return celda;
-}
+let existencias = [];
+let movimientos = [];
 
 function mostrarAlertas(){
     let lista = document.getElementById("lista-alertas");
     lista.innerHTML = "";
     let hayAlertas = false;
 
-    inventario.forEach(function(item){
-        let producto = buscarProducto(item.id_producto);
-        obtenerAlertas(item).forEach(function(alerta){
+    existencias.forEach(function(item){
+        item.alertas.forEach(function(alerta){
             hayAlertas = true;
             let linea = document.createElement("li");
             linea.className = "estado-alerta";
-            linea.textContent = producto.nombre + ": " + alerta.toLowerCase() +
-                " (" + item.cantidad_actual + " " + producto.unidad_medida + ")";
+            linea.textContent = item.nombre + ": " + alerta.toLowerCase() +
+                " (" + formatoCantidad(item.cantidad_actual) + " " + item.unidad_medida + ")";
             lista.appendChild(linea);
         });
     });
@@ -64,18 +31,16 @@ function mostrarInventario(){
     let cuerpo = document.getElementById("cuerpo-inventario");
     cuerpo.innerHTML = "";
 
-    inventario.forEach(function(item){
-        let producto = buscarProducto(item.id_producto);
-        let alertas = obtenerAlertas(item);
+    existencias.forEach(function(item){
         let fila = document.createElement("tr");
 
-        fila.appendChild(crearCelda(producto.nombre));
-        fila.appendChild(crearCelda(item.cantidad_actual + " " + producto.unidad_medida));
-        fila.appendChild(crearCelda(producto.stock_minimo + " " + producto.unidad_medida));
-        fila.appendChild(crearCelda(item.fecha_vencimiento || "—"));
+        fila.appendChild(crearCelda(item.nombre));
+        fila.appendChild(crearCelda(formatoCantidad(item.cantidad_actual) + " " + item.unidad_medida));
+        fila.appendChild(crearCelda(formatoCantidad(item.stock_minimo) + " " + item.unidad_medida));
+        fila.appendChild(crearCelda(item.vencimiento_texto || "—"));
 
-        let celdaEstado = crearCelda(alertas.length > 0 ? alertas.join(" / ") : "Normal");
-        celdaEstado.className = alertas.length > 0 ? "estado-alerta" : "estado-ok";
+        let celdaEstado = crearCelda(item.alertas.length > 0 ? item.alertas.join(" / ") : "Normal");
+        celdaEstado.className = item.alertas.length > 0 ? "estado-alerta" : "estado-ok";
         fila.appendChild(celdaEstado);
 
         cuerpo.appendChild(fila);
@@ -86,29 +51,38 @@ function mostrarMovimientos(){
     let cuerpo = document.getElementById("cuerpo-movimientos");
     cuerpo.innerHTML = "";
 
-    // Los 10 movimientos más recientes, el último primero
-    let recientes = movimientos.slice().reverse().slice(0, 10);
+    if(movimientos.length == 0){
+        let fila = document.createElement("tr");
+        let celda = crearCelda("Todavía no hay movimientos.");
+        celda.colSpan = 5;
+        fila.appendChild(celda);
+        cuerpo.appendChild(fila);
+        return;
+    }
 
-    recientes.forEach(function(mov){
-        let producto = buscarProducto(mov.id_producto);
+    movimientos.forEach(function(mov){
         let fila = document.createElement("tr");
 
         fila.appendChild(crearCelda(mov.fecha));
-        fila.appendChild(crearCelda(producto.nombre));
+        fila.appendChild(crearCelda(mov.producto));
         fila.appendChild(crearCelda(mov.tipo));
-        fila.appendChild(crearCelda(mov.cantidad + " " + producto.unidad_medida));
+        fila.appendChild(crearCelda(mov.origen));
+        fila.appendChild(crearCelda(formatoCantidad(mov.cantidad) + " " + mov.unidad));
 
         cuerpo.appendChild(fila);
     });
 }
 
-function actualizarPantalla(){
+function actualizarPantalla(resultado){
+    existencias = resultado.existencias;
+    movimientos = resultado.movimientos;
+
     mostrarAlertas();
     mostrarInventario();
     mostrarMovimientos();
 }
 
-function registrarMovimiento(){
+async function registrarMovimiento(){
     let idProducto = document.getElementById("producto").value;
     let tipo = document.getElementById("tipo").value;
     let cantidadTexto = document.getElementById("cantidad").value;
@@ -125,47 +99,49 @@ function registrarMovimiento(){
         return;
     }
 
-    let item = inventario.find(function(i){
-        return i.id_producto == idProducto;
-    });
-
-    if(tipo == "Salida" && cantidad > item.cantidad_actual){
-        mostrarMensajeEn("mensaje", "No hay suficiente existencia. Cantidad disponible: " + item.cantidad_actual + ".", false);
-        return;
-    }
-
-    if(tipo == "Entrada" && vencimiento != "" && diasParaVencer(vencimiento) < 0){
+    if(tipo == "ENTRADA" && vencimiento != "" && vencimiento < fechaEnDias(0)){
         mostrarMensajeEn("mensaje", "La fecha de vencimiento no puede ser anterior a hoy.", false);
         return;
     }
 
-    if(tipo == "Entrada"){
-        let cantidadExistente = item.cantidad_actual;
-        item.cantidad_actual = Number((item.cantidad_actual + cantidad).toFixed(2));
-        if(vencimiento != "" && (cantidadExistente <= 0 || !item.fecha_vencimiento || vencimiento < item.fecha_vencimiento)){
-            item.fecha_vencimiento = vencimiento;
-        }
-    }else{
-        item.cantidad_actual = Number((item.cantidad_actual - cantidad).toFixed(2));
+    let boton = document.getElementById("btn-registrar");
+    bloquearBoton(boton, true);
+    try{
+        // La existencia suficiente para una salida la valida el servidor (la base de datos manda)
+        let resultado = await llamarApi("api/inventario.php", {
+            id_producto: Number(idProducto),
+            tipo: tipo,
+            cantidad: cantidad,
+            vencimiento: vencimiento
+        });
+
+        document.getElementById("producto").value = "";
+        document.getElementById("tipo").value = "";
+        document.getElementById("cantidad").value = "";
+        document.getElementById("vencimiento").value = "";
+
+        actualizarPantalla(resultado);
+        mostrarMensajeEn("mensaje", resultado.mensaje, true);
+    }catch(error){
+        mostrarMensajeEn("mensaje", error.message, false);
     }
-
-    movimientos.push({
-        id_movimiento: movimientos.length + 1,
-        id_producto: Number(idProducto),
-        tipo: tipo,
-        cantidad: cantidad,
-        fecha: fechaEnDias(0)
-    });
-
-    document.getElementById("producto").value = "";
-    document.getElementById("tipo").value = "";
-    document.getElementById("cantidad").value = "";
-    document.getElementById("vencimiento").value = "";
-
-    actualizarPantalla();
-    mostrarMensajeEn("mensaje", "Movimiento registrado correctamente.", true);
+    bloquearBoton(boton, false);
 }
 
 // Inicio de la página
-llenarSelect("producto", productos, "id_producto", "nombre");
-actualizarPantalla();
+async function iniciarInventario(){
+    try{
+        let resultado = await llamarApi("api/inventario.php");
+        llenarSelect("producto", resultado.existencias, "id_producto", "nombre");
+        actualizarPantalla(resultado);
+    }catch(error){
+        let lista = document.getElementById("lista-alertas");
+        lista.innerHTML = "";
+        let linea = document.createElement("li");
+        linea.className = "estado-alerta";
+        linea.textContent = error.message;
+        lista.appendChild(linea);
+    }
+}
+
+iniciarInventario();

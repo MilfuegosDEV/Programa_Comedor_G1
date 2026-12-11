@@ -2,12 +2,13 @@
 /* Módulo de Compras: proveedores, registro de compras e historial */
 $titulo       = 'Compras y proveedores';
 $paginaActiva = 'compras';
-$scripts      = ['assets/js/datos-ejemplo.js', 'assets/js/compras.js'];
+$scripts      = ['assets/js/api.js', 'assets/js/compras.js'];
 
 require __DIR__ . '/includes/encabezado.php';
 ?>
 
-<!-- Proveedores -->
+<!-- Proveedores (solo el Encargado puede registrar) -->
+<?php if ($puedeEditar): ?>
 <div class="tarjeta">
     <h2>Registrar proveedor</h2>
 
@@ -21,10 +22,11 @@ require __DIR__ . '/includes/encabezado.php';
     <input type="text" id="telefono-proveedor" maxlength="8">
     <br>
 
-    <button onclick="registrarProveedor()">Guardar proveedor</button>
+    <button id="btn-proveedor" onclick="registrarProveedor()">Guardar proveedor</button>
 
     <p id="mensaje-proveedor" class="mensaje"></p>
 </div>
+<?php endif; ?>
 
 <div class="tarjeta tarjeta-ancha">
     <h2>Proveedores registrados</h2>
@@ -41,7 +43,8 @@ require __DIR__ . '/includes/encabezado.php';
     </div>
 </div>
 
-<!-- Registro de compras -->
+<!-- Registro de compras: queda aprobada y suma al inventario -->
+<?php if ($puedeEditar): ?>
 <div class="tarjeta tarjeta-ancha">
     <h2>Registrar compra</h2>
 
@@ -53,6 +56,11 @@ require __DIR__ . '/includes/encabezado.php';
     <label>Fecha de la compra</label>
     <br>
     <input type="date" id="fecha-compra">
+    <br>
+
+    <label>Número de factura <span class="nota">(opcional)</span></label>
+    <br>
+    <input type="text" id="factura-compra" maxlength="50">
     <br>
 
     <h2>Productos de la compra</h2>
@@ -72,6 +80,11 @@ require __DIR__ . '/includes/encabezado.php';
     <input type="number" id="precio-compra" min="0" step="0.01">
     <br>
 
+    <label>Fecha de vencimiento <span class="nota">(opcional)</span></label>
+    <br>
+    <input type="date" id="vencimiento-compra">
+    <br>
+
     <button onclick="agregarDetalle()">Agregar producto</button>
 
     <p id="mensaje-detalle" class="mensaje"></p>
@@ -83,6 +96,7 @@ require __DIR__ . '/includes/encabezado.php';
                     <th>Producto</th>
                     <th>Cantidad</th>
                     <th>Costo unitario</th>
+                    <th>Vencimiento</th>
                     <th>Subtotal</th>
                     <th>Acción</th>
                 </tr>
@@ -93,10 +107,11 @@ require __DIR__ . '/includes/encabezado.php';
 
     <p><strong>Total de la compra: <span id="total-compra">₡0,00</span></strong></p>
 
-    <button onclick="guardarCompra()">Guardar compra</button>
+    <button id="btn-compra" onclick="guardarCompra()">Guardar compra</button>
 
     <p id="mensaje-compra" class="mensaje"></p>
 </div>
+<?php endif; ?>
 
 <!-- Historial -->
 <div class="tarjeta tarjeta-ancha">
@@ -107,8 +122,10 @@ require __DIR__ . '/includes/encabezado.php';
                 <tr>
                     <th>Fecha</th>
                     <th>Proveedor</th>
+                    <th>Factura</th>
                     <th>Productos</th>
                     <th>Total</th>
+                    <th>Estado</th>
                 </tr>
             </thead>
             <tbody id="cuerpo-compras"></tbody>

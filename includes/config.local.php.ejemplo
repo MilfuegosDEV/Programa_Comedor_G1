@@ -1,0 +1,10 @@
+<?php
+/*
+ * Copie este archivo como includes/config.local.php y cambie solo lo que necesite.
+ * (config.local.php no se sube a GitHub.)
+ */
+define('BD_HOST', '127.0.0.1');
+define('BD_PUERTO', '3306');
+define('BD_NOMBRE', 'comedor_g1');
+define('BD_USUARIO', 'root');
+define('BD_CLAVE', '');

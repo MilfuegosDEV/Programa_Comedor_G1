@@ -5,11 +5,16 @@
  * y resumen). Con esa misma estructura se genera:
  *   - la vista en pantalla con tablas DataTables  -> reportes.php
  *   - el archivo de texto plano (.txt)             -> generar_reporte.php
+ *
+ * Los datos salen de MySQL y SIEMPRE del centro con el que se está trabajando
+ * (idCentroActivo()): un encargado o director solo ve su centro; el supervisor
+ * ve el centro que elija en el selector.
  */
-require_once __DIR__ . '/datos.php';
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/modelos/inventario.php';
+require_once __DIR__ . '/modelos/raciones.php';
 
 const ANCHO_REPORTE = 90;
-const DIAS_ALERTA_VENCIMIENTO = 7; // igual que en assets/js/inventario.js
 
 const TIPOS_REPORTE = [
     'consumo'       => 'Reporte de consumo',
@@ -39,8 +44,11 @@ function celdaNum(string $texto, float $valor): array
     return ['texto' => $texto, 'orden' => $valor];
 }
 
-function celdaFecha(string $fechaIso): array
+function celdaFecha(?string $fechaIso): array
 {
+    if ($fechaIso === null || $fechaIso === '') {
+        return celdaNum('—', 0);
+    }
     return celdaNum(fechaCorta($fechaIso), strtotime($fechaIso));
 }
 
@@ -49,9 +57,10 @@ function textoCelda($celda): string
     return is_array($celda) ? $celda['texto'] : (string) $celda;
 }
 
-function enRango(string $fecha, string $desde, string $hasta): bool
+// Porcentaje seguro: si el total es 0 devuelve 0 en lugar de dividir entre cero
+function porcentaje(float $parte, float $total): float
 {
-    return $fecha >= $desde && $fecha <= $hasta;
+    return $total > 0 ? $parte / $total * 100 : 0.0;
 }
 
 /* ---------------------------------------------------------------------
@@ -60,36 +69,49 @@ function enRango(string $fecha, string $desde, string $hasta): bool
 
 function reporteConsumo(string $desde, string $hasta): array
 {
-    $platillos = obtenerPlatillos();
-    $productos = obtenerProductos();
+    $pdo = bd();
+    $centro = idCentroActivo();
+
+    // Raciones servidas en el periodo, con los platillos de cada menú
+    $st = $pdo->prepare(
+        "SELECT m.fecha, m.tiempo_comida, r.cantidad_raciones,
+                GROUP_CONCAT(pl.nombre ORDER BY pl.nombre SEPARATOR ', ') AS platillos
+         FROM raciones_servidas r
+         JOIN menus m ON m.id_menu = r.id_menu
+         LEFT JOIN menu_platillos mp ON mp.id_menu = m.id_menu
+         LEFT JOIN platillos pl ON pl.id_platillo = mp.id_platillo
+         WHERE m.id_centro = ? AND m.fecha BETWEEN ? AND ?
+         GROUP BY r.id_racion, m.fecha, m.tiempo_comida, r.cantidad_raciones
+         ORDER BY m.fecha, m.tiempo_comida"
+    );
+    $st->execute([$centro, $desde, $hasta]);
 
     $filas = [];
-    $consumo = [];
     $total = 0;
     $dias = [];
-    foreach (obtenerRaciones() as $r) {
-        if (!enRango($r['fecha'], $desde, $hasta)) {
-            continue;
-        }
-        $nombres = array_map(fn ($id) => $platillos[$id]['nombre'], $r['platillos']);
-        $filas[] = [celdaFecha($r['fecha']), $r['tiempo'], implode(', ', $nombres), celdaNum(numero($r['raciones'], 0), $r['raciones'])];
-        $total += $r['raciones'];
+    foreach ($st->fetchAll() as $r) {
+        $raciones = (int) $r['cantidad_raciones'];
+        $filas[] = [celdaFecha($r['fecha']), TIEMPOS_COMIDA[$r['tiempo_comida']] ?? $r['tiempo_comida'],
+                    $r['platillos'] ?? '—', celdaNum(numero($raciones, 0), $raciones)];
+        $total += $raciones;
         $dias[$r['fecha']] = true;
-
-        // Productos usados = raciones x cantidad de la receta
-        foreach ($r['platillos'] as $idPlatillo) {
-            foreach ($platillos[$idPlatillo]['ingredientes'] as $idProducto => $porRacion) {
-                $consumo[$idProducto] = ($consumo[$idProducto] ?? 0) + $r['raciones'] * $porRacion;
-            }
-        }
     }
+
+    // Productos usados: salidas de inventario por raciones (vista v_consumo_diario)
+    $st = $pdo->prepare(
+        'SELECT producto, unidad_medida, SUM(cantidad_consumida) AS cantidad
+         FROM v_consumo_diario
+         WHERE id_centro = ? AND fecha BETWEEN ? AND ?
+         GROUP BY id_producto, producto, unidad_medida
+         ORDER BY producto'
+    );
+    $st->execute([$centro, $desde, $hasta]);
 
     $filasProductos = [];
-    foreach ($consumo as $idProducto => $cantidad) {
-        $p = $productos[$idProducto];
-        $filasProductos[] = [$p['nombre'], $p['unidad'], celdaNum(numero($cantidad), $cantidad)];
+    foreach ($st->fetchAll() as $p) {
+        $cantidad = (float) $p['cantidad'];
+        $filasProductos[] = [$p['producto'], $p['unidad_medida'], celdaNum(numero($cantidad), $cantidad)];
     }
-    usort($filasProductos, fn ($a, $b) => strcmp($a[0], $b[0]));
 
     return [
         seccion('Raciones servidas',
@@ -105,34 +127,25 @@ function reporteConsumo(string $desde, string $hasta): array
             [['Producto', 30, 'izq'], ['Unidad', 10, 'izq'], ['Cantidad consumida', 20, 'der']],
             $filasProductos,
             [],
-            'Cantidad calculada con la receta de cada platillo multiplicada por las raciones servidas.'
+            'Cantidad descontada del inventario al registrar las raciones (receta de cada platillo x raciones servidas).'
         ),
     ];
 }
 
 function reporteExistencias(): array
 {
-    $productos = obtenerProductos();
     $hoy = date('Y-m-d');
 
     $filas = [];
     $alertas = 0;
-    foreach (obtenerInventario() as $id => $item) {
-        $p = $productos[$id];
-        $estado = [];
-        if ($item['cantidad'] <= $p['minimo']) {
-            $estado[] = 'Stock bajo';
-        }
-        $dias = (int) round((strtotime($item['vence']) - strtotime($hoy)) / 86400);
-        if ($dias < 0) {
-            $estado[] = 'Vencido';
-        } elseif ($dias <= DIAS_ALERTA_VENCIMIENTO) {
-            $estado[] = "Por vencer ($dias días)";
-        }
+    foreach (obtenerExistencias(idCentroActivo()) as $item) {
+        $estado = $item['alertas'];
         $alertas += $estado ? 1 : 0;
 
-        $filas[] = [$p['nombre'], celdaNum(numero($item['cantidad']) . ' ' . $p['unidad'], $item['cantidad']),
-                    celdaNum(numero($p['minimo']) . ' ' . $p['unidad'], $p['minimo']), celdaFecha($item['vence']),
+        $filas[] = [$item['nombre'],
+                    celdaNum(numero($item['cantidad_actual']) . ' ' . $item['unidad_medida'], $item['cantidad_actual']),
+                    celdaNum(numero($item['stock_minimo']) . ' ' . $item['unidad_medida'], $item['stock_minimo']),
+                    celdaFecha($item['fecha_vencimiento']),
                     $estado ? '** ' . implode(' / ', $estado) : 'Normal'];
     }
 
@@ -140,50 +153,69 @@ function reporteExistencias(): array
         [['Producto', 14, 'izq'], ['Cantidad actual', 16, 'der'], ['Stock mínimo', 14, 'der'],
          ['Vencimiento', 12, 'izq'], ['Estado', 29, 'izq']],
         $filas,
-        ['Productos con alerta' => (string) $alertas, 'Productos en inventario' => (string) count($filas)],
+        ['Productos con alerta' => (string) $alertas, 'Productos del catálogo' => (string) count($filas)],
         'Se marca "Por vencer" cuando faltan ' . DIAS_ALERTA_VENCIMIENTO . ' días o menos.'
     )];
 }
 
 function reporteCompras(string $desde, string $hasta): array
 {
-    $productos = obtenerProductos();
-    $proveedores = obtenerProveedores();
+    $pdo = bd();
+    $centro = idCentroActivo();
+
+    // Total de cada compra aprobada (vista v_compras_totales)
+    $st = $pdo->prepare(
+        "SELECT t.id_compra, t.fecha, t.proveedor, t.total,
+                (SELECT COUNT(*) FROM detalle_compras d WHERE d.id_compra = t.id_compra) AS productos
+         FROM v_compras_totales t
+         WHERE t.id_centro = ? AND t.estado = 'APROBADA' AND t.fecha BETWEEN ? AND ?
+         ORDER BY t.fecha, t.id_compra"
+    );
+    $st->execute([$centro, $desde, $hasta]);
 
     $filas = [];
-    $detalle = [];
     $totalGeneral = 0;
     $porProveedor = [];
-    foreach (obtenerCompras() as $c) {
-        if (!enRango($c['fecha'], $desde, $hasta)) {
-            continue;
-        }
-        $total = 0;
-        foreach ($c['detalle'] as [$idProducto, $cantidad, $precio]) {
-            $p = $productos[$idProducto];
-            $total += $cantidad * $precio;
-            $detalle[] = [celdaNum('#' . $c['id'], $c['id']), $p['nombre'],
-                          celdaNum(numero($cantidad) . ' ' . $p['unidad'], $cantidad),
-                          celdaNum(colones($precio), $precio), celdaNum(colones($cantidad * $precio), $cantidad * $precio)];
-        }
-        $nombreProveedor = $proveedores[$c['proveedor']]['nombre'];
+    foreach ($st->fetchAll() as $c) {
+        $total = (float) $c['total'];
         $totalGeneral += $total;
-        $porProveedor[$nombreProveedor] = ($porProveedor[$nombreProveedor] ?? 0) + $total;
-        $filas[] = [celdaNum('#' . $c['id'], $c['id']), celdaFecha($c['fecha']), $nombreProveedor,
-                    celdaNum((string) count($c['detalle']), count($c['detalle'])), celdaNum(colones($total), $total)];
+        $porProveedor[$c['proveedor']] = ($porProveedor[$c['proveedor']] ?? 0) + $total;
+        $filas[] = [celdaNum('#' . $c['id_compra'], (int) $c['id_compra']), celdaFecha($c['fecha']), $c['proveedor'],
+                    celdaNum((string) $c['productos'], (int) $c['productos']), celdaNum(colones($total), $total)];
     }
 
     $filasProveedor = [];
     foreach ($porProveedor as $nombre => $monto) {
-        $filasProveedor[] = [$nombre, celdaNum(colones($monto), $monto),
-                             celdaNum(numero($monto / $totalGeneral * 100, 1) . ' %', $monto / $totalGeneral * 100)];
+        $pct = porcentaje($monto, $totalGeneral);
+        $filasProveedor[] = [$nombre, celdaNum(colones($monto), $monto), celdaNum(numero($pct, 1) . ' %', $pct)];
+    }
+
+    // Detalle producto por producto
+    $st = $pdo->prepare(
+        "SELECT co.id_compra, p.nombre, p.unidad_medida, dc.cantidad, dc.precio_unitario
+         FROM compras co
+         JOIN detalle_compras dc ON dc.id_compra = co.id_compra
+         JOIN productos p ON p.id_producto = dc.id_producto
+         WHERE co.id_centro = ? AND co.estado = 'APROBADA' AND co.fecha BETWEEN ? AND ?
+         ORDER BY co.fecha, co.id_compra, p.nombre"
+    );
+    $st->execute([$centro, $desde, $hasta]);
+
+    $detalle = [];
+    foreach ($st->fetchAll() as $d) {
+        $cantidad = (float) $d['cantidad'];
+        $precio   = (float) $d['precio_unitario'];
+        $detalle[] = [celdaNum('#' . $d['id_compra'], (int) $d['id_compra']), $d['nombre'],
+                      celdaNum(numero($cantidad) . ' ' . $d['unidad_medida'], $cantidad),
+                      celdaNum(colones($precio), $precio), celdaNum(colones($cantidad * $precio), $cantidad * $precio)];
     }
 
     return [
         seccion('Compras registradas',
             [['Compra', 7, 'izq'], ['Fecha', 10, 'izq'], ['Proveedor', 42, 'izq'], ['Productos', 10, 'der'], ['Total', 15, 'der']],
             $filas,
-            ['Cantidad de compras' => (string) count($filas), 'Total gastado' => colones($totalGeneral)]
+            ['Cantidad de compras' => (string) count($filas), 'Total gastado' => colones($totalGeneral)],
+            'Solo se incluyen las compras en estado Aprobada.'
         ),
         seccion('Gasto por proveedor',
             [['Proveedor', 42, 'izq'], ['Total', 15, 'der'], ['Porcentaje', 12, 'der']],
@@ -198,27 +230,40 @@ function reporteCompras(string $desde, string $hasta): array
 
 function reporteDesperdicio(string $desde, string $hasta): array
 {
-    $productos = obtenerProductos();
+    // Costo estimado = cantidad x precio promedio de las compras aprobadas (misma regla de la vista v_desperdicio)
+    $st = bd()->prepare(
+        "SELECT d.fecha, p.nombre, p.unidad_medida, d.cantidad, d.motivo, d.detalle,
+                ROUND(d.cantidad * COALESCE(pp.precio_promedio, 0), 2) AS costo
+         FROM desperdicios d
+         JOIN productos p ON p.id_producto = d.id_producto
+         LEFT JOIN (
+             SELECT dc.id_producto, AVG(dc.precio_unitario) AS precio_promedio
+             FROM detalle_compras dc
+             JOIN compras co ON co.id_compra = dc.id_compra AND co.estado = 'APROBADA'
+             GROUP BY dc.id_producto
+         ) pp ON pp.id_producto = d.id_producto
+         WHERE d.id_centro = ? AND d.fecha BETWEEN ? AND ?
+         ORDER BY d.fecha, d.id_desperdicio"
+    );
+    $st->execute([idCentroActivo(), $desde, $hasta]);
 
     $filas = [];
     $porMotivo = [];
     $costoTotal = 0;
-    foreach (obtenerDesperdicios() as $d) {
-        if (!enRango($d['fecha'], $desde, $hasta)) {
-            continue;
-        }
-        $p = $productos[$d['producto']];
-        $costo = $d['cantidad'] * $p['precio'];
+    foreach ($st->fetchAll() as $d) {
+        $cantidad = (float) $d['cantidad'];
+        $costo    = (float) $d['costo'];
+        $motivo   = MOTIVOS_DESPERDICIO[$d['motivo']] ?? $d['motivo'];
         $costoTotal += $costo;
-        $porMotivo[$d['motivo']] = ($porMotivo[$d['motivo']] ?? 0) + $costo;
-        $filas[] = [celdaFecha($d['fecha']), $p['nombre'], celdaNum(numero($d['cantidad']) . ' ' . $p['unidad'], $d['cantidad']),
-                    $d['motivo'], celdaNum(colones($costo), $costo), $d['detalle']];
+        $porMotivo[$motivo] = ($porMotivo[$motivo] ?? 0) + $costo;
+        $filas[] = [celdaFecha($d['fecha']), $d['nombre'], celdaNum(numero($cantidad) . ' ' . $d['unidad_medida'], $cantidad),
+                    $motivo, celdaNum(colones($costo), $costo), $d['detalle'] ?? ''];
     }
 
     $resumen = [];
     foreach ($porMotivo as $motivo => $costo) {
-        $porcentaje = $costoTotal > 0 ? $costo / $costoTotal * 100 : 0;
-        $resumen[] = [$motivo, celdaNum(colones($costo), $costo), celdaNum(numero($porcentaje, 1) . ' %', $porcentaje)];
+        $pct = porcentaje($costo, $costoTotal);
+        $resumen[] = [$motivo, celdaNum(colones($costo), $costo), celdaNum(numero($pct, 1) . ' %', $pct)];
     }
 
     return [
@@ -227,7 +272,7 @@ function reporteDesperdicio(string $desde, string $hasta): array
              ['Costo est.', 11, 'der'], ['Detalle', 31, 'izq']],
             $filas,
             ['Costo total estimado' => colones($costoTotal)],
-            'El costo se estima con el precio de referencia de cada producto.'
+            'El costo se estima con el precio promedio de las compras aprobadas de cada producto.'
         ),
         seccion('Costo por motivo',
             [['Motivo', 15, 'izq'], ['Costo', 15, 'der'], ['Porcentaje', 12, 'der']],
@@ -238,16 +283,20 @@ function reporteDesperdicio(string $desde, string $hasta): array
 
 function reporteBeneficiarios(): array
 {
-    $lista = obtenerBeneficiarios();
-    usort($lista, fn ($a, $b) => strcmp($a['nombre'], $b['nombre']));
+    $st = bd()->prepare(
+        'SELECT identificacion, nombre, nivel, participa_vacaciones, activo
+         FROM beneficiarios WHERE id_centro = ? ORDER BY nombre'
+    );
+    $st->execute([idCentroActivo()]);
+    $lista = $st->fetchAll();
 
     $filas = [];
     $activos = 0;
     $vacaciones = 0;
     foreach ($lista as $b) {
         $activos += $b['activo'] ? 1 : 0;
-        $vacaciones += ($b['activo'] && $b['vacaciones']) ? 1 : 0;
-        $filas[] = [$b['identificacion'], $b['nombre'], $b['nivel'], $b['vacaciones'] ? 'Sí' : 'No',
+        $vacaciones += ($b['activo'] && $b['participa_vacaciones']) ? 1 : 0;
+        $filas[] = [$b['identificacion'], $b['nombre'], $b['nivel'], $b['participa_vacaciones'] ? 'Sí' : 'No',
                     $b['activo'] ? 'Activo' : 'Dado de baja'];
     }
 
@@ -310,7 +359,8 @@ function generarReporte(string $tipo, string $desde, string $hasta): array
         'titulo'    => TIPOS_REPORTE[$tipo],
         'periodo'   => $periodo,
         'secciones' => $secciones,
-        'archivo'   => 'reporte_' . $tipo . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.txt',
+        // El número de centro va en el nombre para que cada centro solo vea sus archivos
+        'archivo'   => 'reporte_' . $tipo . '_c' . idCentroActivo() . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.txt',
     ];
 }
 
@@ -351,7 +401,7 @@ function tablaTxt(array $columnas, array $filas): array
 
 function reporteATexto(array $reporte, string $usuario): string
 {
-    $centro = obtenerCentro();
+    $centro = centroActivo();
     $lineas = [
         lineaTxt('='),
         centrarTxt('PROGRAMA DE COMEDORES ESTUDIANTILES - PANEA'),

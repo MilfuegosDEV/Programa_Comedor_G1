@@ -566,3 +566,91 @@ table.dataTable th:not(.num) div.dt-column-header{
         text-align: center;
     }
 }
+
+/* ---------- 11. Barra de sesión (usuario y centro activo) ---------- */
+.sesion{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 24px;
+    width: 90%;
+    max-width: 1200px;
+    margin: -10px auto 25px;
+    padding: 8px 14px;
+    background-color: var(--azul-claro);
+    border-radius: var(--radio);
+    color: var(--texto);
+    font-size: 14px;
+}
+
+.sesion form{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+}
+
+.sesion label{
+    margin: 0;
+}
+
+.sesion select{
+    width: auto;
+    margin: 0;
+    padding: 5px 8px;
+}
+
+/* Etiqueta pequeña de ayuda dentro de formularios (ej. "opcional") */
+.nota{
+    color: var(--texto-suave);
+    font-size: 13px;
+    font-weight: 400;
+}
+
+/* Aviso en lugar de un formulario cuando el rol solo puede consultar */
+.aviso-consulta{
+    margin: 0;
+    padding: 10px 14px;
+    border-left: 4px solid var(--amarillo);
+    background-color: var(--amarillo-claro);
+    border-radius: 6px;
+    color: var(--texto);
+}
+
+/* ---------- 12. Menús: lista de platillos para marcar ---------- */
+.platillos-grid{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+    max-height: 260px;
+    margin-bottom: 15px;
+    padding: 10px;
+    overflow-y: auto;
+    border: 1px solid var(--borde);
+    border-radius: 6px;
+    background-color: var(--blanco);
+}
+
+.platillo-item{
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--borde);
+    border-radius: 6px;
+    background-color: var(--fondo);
+    color: var(--texto);
+    font-weight: 400;
+    cursor: pointer;
+}
+
+.platillo-item input[type="checkbox"]{
+    width: auto;
+    margin: 0 8px 0 0;
+}
+
+/* Formulario dentro de una celda de la tabla (botones Eliminar, etc.) */
+form.inline{
+    display: inline;
+}

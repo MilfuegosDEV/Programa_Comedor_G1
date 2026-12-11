@@ -3,12 +3,19 @@
  * ============================================================
  *  PLANTILLA BASE - copiar este archivo para crear un módulo
  * ============================================================
+ *  Después de incluir encabezado.php ya tiene sesión iniciada y puede usar:
+ *    $usuario      datos del usuario conectado (id, nombre, rol)
+ *    $puedeEditar  true solo para el ENCARGADO (Director y Supervisor consultan)
+ *    bd()          conexión PDO a MySQL            (includes/bd.php)
+ *    idCentroActivo()  centro con el que se trabaja (NUNCA lo tome del formulario)
+ *  Formularios POST: incluya <?= campoCsrf() ?> y valide csrfValido($_POST['csrf']).
+ *  Ejemplos completos: beneficiarios.php (formularios PHP) e inventario.php (Fetch + api/).
  */
 
 $titulo       = 'Título del módulo';  // texto de la pestaña del navegador
 $paginaActiva = '';                   // beneficiarios, menus, inventario, compras, raciones o reportes
 $usarTablas   = true;                 // true = jQuery + DataTables (búsqueda, orden y paginación)
-$scripts      = [];                   // ej. ['assets/js/datos-ejemplo.js', 'assets/js/beneficiarios.js']
+$scripts      = [];                   // ej. ['assets/js/api.js', 'assets/js/mi-modulo.js']
 
 require __DIR__ . '/includes/encabezado.php';
 ?>

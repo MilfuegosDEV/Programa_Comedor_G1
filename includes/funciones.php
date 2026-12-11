@@ -39,7 +39,7 @@ function fechaCorta(string $fechaIso): string
     return date('d/m/Y', strtotime($fechaIso));
 }
 
-// Fecha de hoy +/- una cantidad de días, igual que fechaEnDias() en datos-ejemplo.js
+// Fecha de hoy +/- una cantidad de días, igual que fechaEnDias() en assets/js/api.js
 function fechaEnDias(int $dias): string
 {
     return date('Y-m-d', strtotime(($dias >= 0 ? '+' : '') . $dias . ' days'));

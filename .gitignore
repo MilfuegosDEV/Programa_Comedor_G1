@@ -1,3 +1,6 @@
 reportes_generados/*.txt
 .DS_Store
 Thumbs.db
+
+# Configuración local de la base de datos (cada quien la suya)
+includes/config.local.php

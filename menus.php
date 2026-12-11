@@ -1,57 +1,62 @@
 <?php
-session_start();
+/* Módulo de Menús (tablas menus y menu_platillos de MySQL) */
+require_once __DIR__ . '/includes/auth.php';
 
 /* Configuración del módulo */
 $titulo = 'Menús';
 $paginaActiva = 'menus';
 $usarTablas = true;
 
-/* Datos de platillos ampliados y ordenados */
-$platillos = [
-    1 => ['nombre' => 'Arroz con pollo'],
-    2 => ['nombre' => 'Ensalada César'],
-    3 => ['nombre' => 'Sopa '],
-    4 => ['nombre' => 'Pechuga de pollo a la plancha'],
-    5 => ['nombre' => 'Pasta Alfredo'],
-    6 => ['nombre' => 'Carne asada'],
-    7 => ['nombre' => 'Tacos al pastor'],
-    8 => ['nombre' => 'Ceviche de camarones'],
-    9 => ['nombre' => 'Pizza margarita'],
-    10 => ['nombre' => 'Hamburguesa clásica'],
-    11 => ['nombre' => 'Pescado frito'],
-    12 => ['nombre' => 'Lasaña de carne'],
-    13 => ['nombre' => 'Empanada de papa'],
-    14 => ['nombre' => 'Ensalada de frutas'],
-    15 => ['nombre' => 'Empanada de queso'],
+$usuario     = requiereSesion();
+$puedeEditar = esEncargado();   // Director y Supervisor solo consultan
+$idCentro    = idCentroActivo();
+$pdo         = bd();
+
+/* Tiempos de comida que acepta la base de datos */
+$tiemposComida = [
+    'DESAYUNO' => 'Desayuno',
+    'ALMUERZO' => 'Almuerzo',
+    'MERIENDA' => 'Merienda',
 ];
 
-/* Funciones auxiliares */
-function e($texto)
-{
-    return htmlspecialchars($texto, ENT_QUOTES, 'UTF-8');
+/* Platillos del catálogo (tabla platillos): id => nombre */
+$platillos = [];
+foreach ($pdo->query('SELECT id_platillo, nombre FROM platillos WHERE activo = 1 ORDER BY nombre') as $fila) {
+    $platillos[(int) $fila['id_platillo']] = $fila['nombre'];
 }
 
-function fechaValida($fecha)
+/* ¿El menú ya tiene raciones servidas? Entonces no se puede cambiar ni eliminar */
+function menuTieneRaciones(PDO $pdo, int $idMenu): bool
 {
-    return preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) && strtotime($fecha) !== false;
+    $st = $pdo->prepare('SELECT COUNT(*) FROM raciones_servidas WHERE id_menu = ?');
+    $st->execute([$idMenu]);
+    return (int) $st->fetchColumn() > 0;
 }
 
-function fechaCorta($fecha)
+/* ¿Ya existe un menú de este centro con la misma fecha y tiempo de comida? */
+function menuRepetido(PDO $pdo, int $idCentro, string $fecha, string $tiempo, int $excluirId = 0): bool
 {
-    return date('d/m/Y', strtotime($fecha));
-}
-
-/* Inicializar los menús temporales */
-if (!isset($_SESSION['menus'])) {
-    $_SESSION['menus'] = [];
+    $st = $pdo->prepare(
+        'SELECT COUNT(*) FROM menus WHERE id_centro = ? AND fecha = ? AND tiempo_comida = ? AND id_menu <> ?'
+    );
+    $st->execute([$idCentro, $fecha, $tiempo, $excluirId]);
+    return (int) $st->fetchColumn() > 0;
 }
 
 $mensaje = '';
 
-/* Procesar formularios */
+/* Procesar formularios (solo el Encargado y con token CSRF válido) */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $accion = $_POST['accion'] ?? '';
+
+    if (!$puedeEditar) {
+        $mensaje = 'Su rol solo permite consultar los menús.';
+        $accion = '';
+    } elseif (!csrfValido($_POST['csrf'] ?? null)) {
+        $mensaje = 'La página expiró. Intente de nuevo.';
+        $accion = '';
+    }
 
     /* Registrar o actualizar menú */
     if ($accion === 'guardar') {
@@ -61,8 +66,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             FILTER_VALIDATE_INT
         );
 
-        $nombre = trim($_POST['nombre'] ?? '');
         $fecha = trim($_POST['fecha'] ?? '');
+        $tiempo = $_POST['tiempo_comida'] ?? '';
         $seleccionados = $_POST['platillos'] ?? [];
 
         if (!is_array($seleccionados)) {
@@ -70,7 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // Validar los platillos seleccionados.
-        $seleccionados = array_values(array_unique(array_filter(
+        $seleccionados = array_values(array_unique(array_map('intval', array_filter(
             $seleccionados,
             function ($valor) use ($platillos) {
                 $idPlatillo = filter_var($valor, FILTER_VALIDATE_INT);
@@ -78,42 +83,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 return $idPlatillo !== false &&
                     isset($platillos[$idPlatillo]);
             }
-        )));
+        ))));
 
-        if ($nombre === '' || !fechaValida($fecha)) {
-            $mensaje = 'Debe ingresar un nombre y una fecha válida.';
+        $esEdicion = isset($_POST['id']);
+        $menuActual = null;
+
+        if ($esEdicion && $id !== false) {
+            $st = $pdo->prepare('SELECT id_menu FROM menus WHERE id_menu = ? AND id_centro = ?');
+            $st->execute([$id, $idCentro]);
+            $menuActual = $st->fetch();
+        }
+
+        if (!fechaValida($fecha) || !isset($tiemposComida[$tiempo])) {
+            $mensaje = 'Debe ingresar una fecha válida y el tiempo de comida.';
         } elseif (count($seleccionados) === 0) {
             $mensaje = 'Debe seleccionar al menos un platillo.';
-        } elseif (
-            isset($_POST['id']) &&
-            ($id === false || !isset($_SESSION['menus'][$id]))
-        ) {
+        } elseif ($esEdicion && !$menuActual) {
             $mensaje = 'No se encontró el menú que desea editar.';
+        } elseif ($esEdicion && menuTieneRaciones($pdo, (int) $id)) {
+            $mensaje = 'Este menú ya tiene raciones registradas y no se puede modificar.';
+        } elseif (menuRepetido($pdo, $idCentro, $fecha, $tiempo, $esEdicion ? (int) $id : 0)) {
+            $mensaje = 'Ya existe un menú de ' . mb_strtolower($tiemposComida[$tiempo]) . ' para esa fecha.';
         } else {
 
-            if (isset($_POST['id'])) {
-                $idMenu = $id;
-            } else {
-                $idMenu = 1;
-
-                if (!empty($_SESSION['menus'])) {
-                    $idMenu = max(array_keys($_SESSION['menus'])) + 1;
+            // Menú y platillos se guardan juntos: si algo falla no queda nada a medias
+            $guardado = false;
+            $pdo->beginTransaction();
+            try {
+                if ($esEdicion) {
+                    $idMenu = (int) $id;
+                    $pdo->prepare('UPDATE menus SET fecha = ?, tiempo_comida = ? WHERE id_menu = ? AND id_centro = ?')
+                        ->execute([$fecha, $tiempo, $idMenu, $idCentro]);
+                    $pdo->prepare('DELETE FROM menu_platillos WHERE id_menu = ?')->execute([$idMenu]);
+                } else {
+                    $pdo->prepare('INSERT INTO menus (id_centro, fecha, tiempo_comida, id_usuario) VALUES (?, ?, ?, ?)')
+                        ->execute([$idCentro, $fecha, $tiempo, $usuario['id']]);
+                    $idMenu = (int) $pdo->lastInsertId();
                 }
+
+                $stPlatillo = $pdo->prepare('INSERT INTO menu_platillos (id_menu, id_platillo) VALUES (?, ?)');
+                foreach ($seleccionados as $idPlatillo) {
+                    $stPlatillo->execute([$idMenu, $idPlatillo]);
+                }
+
+                $pdo->commit();
+                $guardado = true;
+            } catch (Throwable $ex) {
+                $pdo->rollBack();
+                error_log('[Comedor] Guardar menú: ' . $ex->getMessage());
+                $mensaje = 'No se pudo guardar el menú. Intente de nuevo.';
             }
 
-            $_SESSION['menus'][$idMenu] = [
-                'id' => $idMenu,
-                'nombre' => $nombre,
-                'fecha' => $fecha,
-                'platillos' => $seleccionados
-            ];
+            if ($guardado) {
+                $_SESSION['mensaje_menus'] = $esEdicion
+                    ? 'Menú actualizado correctamente.'
+                    : 'Menú registrado correctamente.';
 
-            $_SESSION['mensaje_menus'] = isset($_POST['id'])
-                ? 'Menú actualizado correctamente.'
-                : 'Menú registrado correctamente.';
-
-            header('Location: menus.php');
-            exit;
+                header('Location: menus.php');
+                exit;
+            }
         }
     }
 
@@ -125,8 +153,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             FILTER_VALIDATE_INT
         );
 
-        if ($id !== false && isset($_SESSION['menus'][$id])) {
-            unset($_SESSION['menus'][$id]);
+        $st = $pdo->prepare('SELECT id_menu FROM menus WHERE id_menu = ? AND id_centro = ?');
+        $st->execute([(int) $id, $idCentro]);
+
+        if ($id === false || !$st->fetch()) {
+            $mensaje = 'No se encontró el menú seleccionado.';
+        } elseif (menuTieneRaciones($pdo, $id)) {
+            $mensaje = 'Este menú ya tiene raciones registradas y no se puede eliminar.';
+        } else {
+            // menu_platillos se borra solo (ON DELETE CASCADE)
+            $pdo->prepare('DELETE FROM menus WHERE id_menu = ? AND id_centro = ?')->execute([$id, $idCentro]);
 
             $_SESSION['mensaje_menus'] =
                 'Menú eliminado correctamente.';
@@ -134,156 +170,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Location: menus.php');
             exit;
         }
-
-        $mensaje = 'No se encontró el menú seleccionado.';
     }
 }
 
 /* Recuperar mensaje */
+$mensajeExito = false;
 if (isset($_SESSION['mensaje_menus'])) {
     $mensaje = $_SESSION['mensaje_menus'];
+    $mensajeExito = true;
     unset($_SESSION['mensaje_menus']);
 }
 
-/* Preparar edición */
+/* Preparar edición (solo si puede editar) */
 $idEditar = filter_var(
     $_GET['editar'] ?? null,
     FILTER_VALIDATE_INT
 );
 
-$editando = (
-    $idEditar !== false &&
-    $idEditar !== null &&
-    isset($_SESSION['menus'][$idEditar])
+$editando = false;
+$datosEditar = [
+    'fecha' => date('Y-m-d'),
+    'tiempo_comida' => 'ALMUERZO',
+    'platillos' => []
+];
+
+if ($puedeEditar && $idEditar !== false && $idEditar !== null) {
+    $st = $pdo->prepare('SELECT fecha, tiempo_comida FROM menus WHERE id_menu = ? AND id_centro = ?');
+    $st->execute([$idEditar, $idCentro]);
+    $fila = $st->fetch();
+
+    if ($fila && !menuTieneRaciones($pdo, $idEditar)) {
+        $st = $pdo->prepare('SELECT id_platillo FROM menu_platillos WHERE id_menu = ?');
+        $st->execute([$idEditar]);
+
+        $editando = true;
+        $datosEditar = [
+            'fecha' => $fila['fecha'],
+            'tiempo_comida' => $fila['tiempo_comida'],
+            'platillos' => array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN))
+        ];
+    } elseif ($fila) {
+        $mensaje = 'Este menú ya tiene raciones registradas y no se puede modificar.';
+    }
+}
+
+/* Menús del centro, con sus platillos */
+$st = $pdo->prepare(
+    "SELECT m.id_menu, m.fecha, m.tiempo_comida,
+            GROUP_CONCAT(pl.nombre ORDER BY pl.nombre SEPARATOR ', ') AS platillos,
+            EXISTS (SELECT 1 FROM raciones_servidas r WHERE r.id_menu = m.id_menu) AS con_raciones
+     FROM menus m
+     LEFT JOIN menu_platillos mp ON mp.id_menu = m.id_menu
+     LEFT JOIN platillos pl ON pl.id_platillo = mp.id_platillo
+     WHERE m.id_centro = ?
+     GROUP BY m.id_menu, m.fecha, m.tiempo_comida
+     ORDER BY m.fecha DESC, m.tiempo_comida"
 );
+$st->execute([$idCentro]);
+$menus = $st->fetchAll();
 
-$datosEditar = $editando
-    ? $_SESSION['menus'][$idEditar]
-    : [
-        'nombre' => '',
-        'fecha' => date('Y-m-d'),
-        'platillos' => []
-    ];
+require __DIR__ . '/includes/encabezado.php';
+?>
 
-/* Encabezado simple para que el código esté completo */
-?><!DOCTYPE html>
-<html lang="es">
-<head>
-    <meta charset="UTF-8">
-    <title><?= e($titulo) ?></title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 20px;
-            background: #f9f9f9;
-        }
-        .tarjeta {
-            background: #fff;
-            padding: 20px;
-            margin-bottom: 20px;
-            border-radius: 6px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-            max-width: 900px;
-            margin-left: auto;
-            margin-right: auto;
-        }
-        h2, h3 {
-            margin-top: 0;
-        }
-        label {
-            display: block;
-            margin-bottom: 8px;
-            cursor: pointer;
-        }
-        input[type="text"], input[type="date"] {
-            width: 100%;
-            box-sizing: border-box;
-            padding: 8px;
-            margin-bottom: 15px;
-            border: 1px solid #ccc;
-            border-radius: 4px;
-        }
-        button {
-            background-color: #007BFF;
-            border: none;
-            padding: 10px 18px;
-            color: white;
-            font-size: 16px;
-            border-radius: 4px;
-            cursor: pointer;
-        }
-        button:hover {
-            background-color: #0056b3;
-        }
-        a {
-            margin-left: 15px;
-            color: #007BFF;
-            text-decoration: none;
-        }
-        a:hover {
-            text-decoration: underline;
-        }
-        .mensaje {
-            background-color: #dff0d8;
-            color: #3c763d;
-            padding: 10px;
-            margin-bottom: 15px;
-            border: 1px solid #d6e9c6;
-            border-radius: 4px;
-        }
-        .tabla--datos {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        .tabla--datos th, .tabla--datos td {
-            border: 1px solid #ddd;
-            padding: 8px;
-            text-align: left;
-            vertical-align: top;
-        }
-        .tabla--datos th {
-            background-color: #f2f2f2;
-        }
-        /* Estilos para la cuadrícula de platillos */
-        .platillos-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-            gap: 10px;
-            max-height: 250px;
-            overflow-y: auto;
-            border: 1px solid #ddd;
-            padding: 10px;
-            border-radius: 4px;
-            background: #fefefe;
-            margin-bottom: 15px;
-        }
-        .platillo-item {
-            background-color: #fafafa;
-            padding: 6px 10px;
-            border-radius: 4px;
-            border: 1px solid #ccc;
-        }
-        .platillo-item input[type="checkbox"] {
-            margin-right: 8px;
-        }
-        form.inline {
-            display: inline;
-        }
-    </style>
-</head>
-<body>
+<?php if ($mensaje !== '' && !$puedeEditar): ?>
+    <div class="tarjeta tarjeta-ancha"><p class="mensaje<?= $mensajeExito ? ' exito' : '' ?>"><?= e($mensaje) ?></p></div>
+<?php endif; ?>
 
+<?php if ($puedeEditar): ?>
 <!-- FORMULARIO DE MENÚS -->
-<div class="tarjeta">
+<div class="tarjeta tarjeta-ancha">
 
     <h2><?= $editando ? 'Editar menú' : 'Registrar menú' ?></h2>
 
     <?php if ($mensaje !== ''): ?>
-        <p class="mensaje"><?= e($mensaje) ?></p>
+        <p class="mensaje<?= $mensajeExito ? ' exito' : '' ?>"><?= e($mensaje) ?></p>
     <?php endif; ?>
 
     <form method="POST">
 
+        <?= campoCsrf() ?>
         <input type="hidden" name="accion" value="guardar">
 
         <?php if ($editando): ?>
@@ -294,17 +259,8 @@ $datosEditar = $editando
             >
         <?php endif; ?>
 
-        <label for="nombre">Nombre del menú</label>
-        <input
-            type="text"
-            id="nombre"
-            name="nombre"
-            placeholder="Ejemplo: Almuerzo del lunes"
-            value="<?= e($datosEditar['nombre']) ?>"
-            required
-        >
-
         <label for="fecha">Fecha del menú</label>
+        <br>
         <input
             type="date"
             id="fecha"
@@ -312,23 +268,34 @@ $datosEditar = $editando
             value="<?= e($datosEditar['fecha']) ?>"
             required
         >
+        <br>
 
-        <h3>Seleccionar platillos</h3>
+        <label for="tiempo_comida">Tiempo de comida</label>
+        <br>
+        <select id="tiempo_comida" name="tiempo_comida" required>
+            <?php foreach ($tiemposComida as $clave => $texto): ?>
+                <option
+                    value="<?= e($clave) ?>"
+                    <?= $datosEditar['tiempo_comida'] === $clave ? 'selected' : '' ?>
+                >
+                    <?= e($texto) ?>
+                </option>
+            <?php endforeach; ?>
+        </select>
+        <br>
+
+        <h2>Seleccionar platillos</h2>
 
         <div class="platillos-grid">
-            <?php foreach ($platillos as $idPlatillo => $platillo): ?>
+            <?php foreach ($platillos as $idPlatillo => $nombrePlatillo): ?>
                 <label class="platillo-item">
                     <input
                         type="checkbox"
                         name="platillos[]"
                         value="<?= (int) $idPlatillo ?>"
-                        <?= in_array(
-                            (int) $idPlatillo,
-                            array_map('intval', $datosEditar['platillos']),
-                            true
-                        ) ? 'checked' : '' ?>
+                        <?= in_array($idPlatillo, $datosEditar['platillos'], true) ? 'checked' : '' ?>
                     >
-                    <?= e($platillo['nombre']) ?>
+                    <?= e($nombrePlatillo) ?>
                 </label>
             <?php endforeach; ?>
         </div>
@@ -344,66 +311,53 @@ $datosEditar = $editando
     </form>
 
 </div>
+<?php endif; ?>
 
 <!-- LISTADO DE MENÚS -->
-<div class="tarjeta">
+<div class="tarjeta tarjeta-ancha">
 
     <h2>Menús registrados</h2>
 
-    <table class="tabla--datos">
+    <table class="tabla--datos" data-orden-columna="0" data-orden="desc">
 
         <thead>
             <tr>
-                <th>Nombre</th>
                 <th>Fecha</th>
+                <th>Tiempo de comida</th>
                 <th>Platillos</th>
-                <th>Acciones</th>
+                <th>Raciones</th>
+                <?php if ($puedeEditar): ?><th class="sin-orden">Acciones</th><?php endif; ?>
             </tr>
         </thead>
 
         <tbody>
 
-            <?php if (empty($_SESSION['menus'])): ?>
+            <?php foreach ($menus as $menu): ?>
 
                 <tr>
-                    <td colspan="4">
-                        Todavía no hay menús registrados.
-                    </td>
-                </tr>
 
-            <?php else: ?>
+                    <!-- data-order: fecha real para que DataTables ordene bien -->
+                    <td data-order="<?= e($menu['fecha']) ?>"><?= e(fechaCorta($menu['fecha'])) ?></td>
 
-                <?php foreach ($_SESSION['menus'] as $menu): ?>
+                    <td><?= e($tiemposComida[$menu['tiempo_comida']] ?? $menu['tiempo_comida']) ?></td>
 
-                    <tr>
+                    <td><?= e($menu['platillos'] ?? '—') ?></td>
 
-                        <td><?= e($menu['nombre']) ?></td>
+                    <td><?= $menu['con_raciones'] ? 'Registradas' : 'Pendientes' ?></td>
 
-                        <td><?= e(fechaCorta($menu['fecha'])) ?></td>
-
-                        <td>
-                            <?php
-                            $nombresPlatillos = [];
-
-                            foreach ($menu['platillos'] as $idPlatillo) {
-                                if (isset($platillos[$idPlatillo])) {
-                                    $nombresPlatillos[] =
-                                        $platillos[$idPlatillo]['nombre'];
-                                }
-                            }
-
-                            echo e(implode(', ', $nombresPlatillos));
-                            ?>
-                        </td>
-
-                        <td>
-                            <a href="menus.php?editar=<?= (int) $menu['id'] ?>">
+                    <?php if ($puedeEditar): ?>
+                    <td>
+                        <?php if ($menu['con_raciones']): ?>
+                            —
+                        <?php else: ?>
+                            <a href="menus.php?editar=<?= (int) $menu['id_menu'] ?>">
                                 Editar
                             </a>
 
                             <form method="POST" class="inline"
                                   onsubmit="return confirm('¿Está seguro de eliminar este menú?');">
 
+                                <?= campoCsrf() ?>
                                 <input
                                     type="hidden"
                                     name="accion"
@@ -413,7 +367,7 @@ $datosEditar = $editando
                                 <input
                                     type="hidden"
                                     name="id"
-                                    value="<?= (int) $menu['id'] ?>"
+                                    value="<?= (int) $menu['id_menu'] ?>"
                                 >
 
                                 <button type="submit">
@@ -421,13 +375,20 @@ $datosEditar = $editando
                                 </button>
 
                             </form>
+                        <?php endif; ?>
+                    </td>
+                    <?php endif; ?>
 
-                        </td>
+                </tr>
 
-                    </tr>
+            <?php endforeach; ?>
 
-                <?php endforeach; ?>
-
+            <?php if (count($menus) === 0): ?>
+                <tr>
+                    <td colspan="<?= $puedeEditar ? 5 : 4 ?>">
+                        Todavía no hay menús registrados.
+                    </td>
+                </tr>
             <?php endif; ?>
 
         </tbody>
@@ -436,7 +397,4 @@ $datosEditar = $editando
 
 </div>
 
-</body>
-</html>
-
-
+<?php require __DIR__ . '/includes/pie.php'; ?>

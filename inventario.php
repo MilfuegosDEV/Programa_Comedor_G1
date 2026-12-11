@@ -2,7 +2,7 @@
 /* Módulo de Inventario: alertas, registro de movimientos y existencias */
 $titulo       = 'Inventario';
 $paginaActiva = 'inventario';
-$scripts      = ['assets/js/datos-ejemplo.js', 'assets/js/inventario.js'];
+$scripts      = ['assets/js/api.js', 'assets/js/inventario.js'];
 
 require __DIR__ . '/includes/encabezado.php';
 ?>
@@ -13,7 +13,8 @@ require __DIR__ . '/includes/encabezado.php';
     <ul id="lista-alertas"></ul>
 </div>
 
-<!-- Registro de entradas y salidas -->
+<!-- Registro de entradas y salidas (solo el Encargado puede registrar) -->
+<?php if ($puedeEditar): ?>
 <div class="tarjeta">
     <h2>Registrar movimiento</h2>
 
@@ -26,8 +27,8 @@ require __DIR__ . '/includes/encabezado.php';
     <br>
     <select id="tipo">
         <option value="">Seleccione una opción</option>
-        <option value="Entrada">Entrada</option>
-        <option value="Salida">Salida</option>
+        <option value="ENTRADA">Entrada</option>
+        <option value="SALIDA">Salida</option>
     </select>
     <br>
 
@@ -36,15 +37,16 @@ require __DIR__ . '/includes/encabezado.php';
     <input type="number" id="cantidad" min="0" step="0.01">
     <br>
 
-    <label>Fecha de vencimiento </label>
+    <label>Fecha de vencimiento <span class="nota">(opcional, solo para entradas)</span></label>
     <br>
     <input type="date" id="vencimiento">
     <br>
 
-    <button onclick="registrarMovimiento()">Registrar</button>
+    <button id="btn-registrar" onclick="registrarMovimiento()">Registrar</button>
 
     <p id="mensaje" class="mensaje"></p>
 </div>
+<?php endif; ?>
 
 <!--Existencias -->
 <div class="tarjeta tarjeta-ancha">
@@ -75,6 +77,7 @@ require __DIR__ . '/includes/encabezado.php';
                     <th>Fecha</th>
                     <th>Producto</th>
                     <th>Tipo</th>
+                    <th>Origen</th>
                     <th>Cantidad</th>
                 </tr>
             </thead>

@@ -10,7 +10,9 @@ require_once __DIR__ . '/includes/reportes.php';
 $tipo    = $_GET['tipo']  ?? '';
 $desde   = $_GET['desde'] ?? '';
 $hasta   = $_GET['hasta'] ?? '';
-$usuario = 'Encargado del comedor'; 
+
+// Solo con sesión iniciada; el nombre que aparece en el reporte es el del usuario conectado
+$usuario = requiereSesion();
 
 try {
     $reporte = generarReporte($tipo, $desde, $hasta);
@@ -22,7 +24,7 @@ try {
     exit;
 }
 
-$contenido = reporteATexto($reporte, $usuario);
+$contenido = reporteATexto($reporte, $usuario['nombre']);
 
 $carpeta = __DIR__ . '/reportes_generados';
 if (!is_dir($carpeta)) {

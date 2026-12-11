@@ -1,11 +1,17 @@
+// Módulo de Compras y proveedores: los datos vienen de MySQL por medio de
+// api/proveedores.php, api/compras.php y api/catalogos.php
 
-// Productos agregados a la compra que se está registrando
+let productos = [];
+let proveedores = [];
+let compras = [];
+
+// Productos agregados a la compra que se está registrando (todavía no se guardan)
 let detalleActual = [];
 
-function crearCelda(texto){
-    let celda = document.createElement("td");
-    celda.textContent = texto;
-    return celda;
+function buscarProducto(idProducto){
+    return productos.find(function(p){
+        return p.id_producto == idProducto;
+    });
 }
 
 function calcularTotal(detalle){
@@ -24,12 +30,12 @@ function mostrarProveedores(){
     proveedores.forEach(function(proveedor){
         let fila = document.createElement("tr");
         fila.appendChild(crearCelda(proveedor.nombre));
-        fila.appendChild(crearCelda(proveedor.telefono));
+        fila.appendChild(crearCelda(proveedor.telefono || "—"));
         cuerpo.appendChild(fila);
     });
 }
 
-function registrarProveedor(){
+async function registrarProveedor(){
     let nombre = document.getElementById("nombre-proveedor").value.trim();
     let telefono = document.getElementById("telefono-proveedor").value.trim();
 
@@ -43,31 +49,30 @@ function registrarProveedor(){
         return;
     }
 
-    let repetido = proveedores.some(function(p){
-        return p.nombre.toLowerCase() == nombre.toLowerCase();
-    });
-    if(repetido){
-        mostrarMensajeEn("mensaje-proveedor", "Ya existe un proveedor con ese nombre.", false);
-        return;
+    let boton = document.getElementById("btn-proveedor");
+    bloquearBoton(boton, true);
+    try{
+        let resultado = await llamarApi("api/proveedores.php", {nombre: nombre, telefono: telefono});
+        proveedores = resultado.proveedores;
+
+        document.getElementById("nombre-proveedor").value = "";
+        document.getElementById("telefono-proveedor").value = "";
+
+        mostrarProveedores();
+        llenarSelect("proveedor", proveedores, "id_proveedor", "nombre");
+        mostrarMensajeEn("mensaje-proveedor", resultado.mensaje, true);
+    }catch(error){
+        mostrarMensajeEn("mensaje-proveedor", error.message, false);
     }
-
-    proveedores.push({
-        id_proveedor: proveedores.length + 1,
-        nombre: nombre,
-        telefono: telefono
-    });
-
-    document.getElementById("nombre-proveedor").value = "";
-    document.getElementById("telefono-proveedor").value = "";
-
-    mostrarProveedores();
-    llenarSelect("proveedor", proveedores, "id_proveedor", "nombre");
-    mostrarMensajeEn("mensaje-proveedor", "Proveedor registrado correctamente.", true);
+    bloquearBoton(boton, false);
 }
 
 // ---------- Detalle de la compra ----------
 function mostrarDetalle(){
     let cuerpo = document.getElementById("cuerpo-detalle");
+    if(!cuerpo){
+        return;
+    }
     cuerpo.innerHTML = "";
 
     detalleActual.forEach(function(linea, posicion){
@@ -75,8 +80,9 @@ function mostrarDetalle(){
         let fila = document.createElement("tr");
 
         fila.appendChild(crearCelda(producto.nombre));
-        fila.appendChild(crearCelda(linea.cantidad + " " + producto.unidad_medida));
+        fila.appendChild(crearCelda(formatoCantidad(linea.cantidad) + " " + producto.unidad_medida));
         fila.appendChild(crearCelda(formatoColones(linea.precio_unitario)));
+        fila.appendChild(crearCelda(linea.vencimiento || "—"));
         fila.appendChild(crearCelda(formatoColones(linea.cantidad * linea.precio_unitario)));
 
         let celdaAccion = document.createElement("td");
@@ -98,6 +104,7 @@ function agregarDetalle(){
     let idProducto = document.getElementById("producto-compra").value;
     let cantidadTexto = document.getElementById("cantidad-compra").value;
     let precioTexto = document.getElementById("precio-compra").value;
+    let vencimiento = document.getElementById("vencimiento-compra").value;
 
     if(idProducto == "" || cantidadTexto.trim() == "" || precioTexto.trim() == ""){
         mostrarMensajeEn("mensaje-detalle", "Debe seleccionar el producto e indicar la cantidad y el costo unitario.", false);
@@ -112,15 +119,31 @@ function agregarDetalle(){
         return;
     }
 
+    if(vencimiento != "" && vencimiento < fechaEnDias(0)){
+        mostrarMensajeEn("mensaje-detalle", "La fecha de vencimiento no puede ser anterior a hoy.", false);
+        return;
+    }
+
+    // Una compra solo puede tener una línea por producto
+    let repetido = detalleActual.some(function(linea){
+        return linea.id_producto == idProducto;
+    });
+    if(repetido){
+        mostrarMensajeEn("mensaje-detalle", "Ese producto ya está en la compra. Quítelo para cambiar su cantidad.", false);
+        return;
+    }
+
     detalleActual.push({
         id_producto: Number(idProducto),
         cantidad: cantidad,
-        precio_unitario: precio
+        precio_unitario: precio,
+        vencimiento: vencimiento
     });
 
     document.getElementById("producto-compra").value = "";
     document.getElementById("cantidad-compra").value = "";
     document.getElementById("precio-compra").value = "";
+    document.getElementById("vencimiento-compra").value = "";
 
     mostrarDetalle();
     mostrarMensajeEn("mensaje-detalle", "Producto agregado a la compra.", true);
@@ -136,22 +159,36 @@ function mostrarCompras(){
     let cuerpo = document.getElementById("cuerpo-compras");
     cuerpo.innerHTML = "";
 
-    compras.slice().reverse().forEach(function(compra){
-        let proveedor = buscarProveedor(compra.id_proveedor);
+    if(compras.length == 0){
+        let fila = document.createElement("tr");
+        let celda = crearCelda("Todavía no hay compras registradas.");
+        celda.colSpan = 6;
+        fila.appendChild(celda);
+        cuerpo.appendChild(fila);
+        return;
+    }
+
+    compras.forEach(function(compra){
         let fila = document.createElement("tr");
 
         fila.appendChild(crearCelda(compra.fecha));
-        fila.appendChild(crearCelda(proveedor.nombre));
-        fila.appendChild(crearCelda(compra.detalle.length));
+        fila.appendChild(crearCelda(compra.proveedor));
+        fila.appendChild(crearCelda(compra.factura || "—"));
+        fila.appendChild(crearCelda(compra.productos));
         fila.appendChild(crearCelda(formatoColones(compra.total)));
+
+        let celdaEstado = crearCelda(compra.estado);
+        celdaEstado.className = compra.estado == "Aprobada" ? "estado-ok" : "estado-alerta";
+        fila.appendChild(celdaEstado);
 
         cuerpo.appendChild(fila);
     });
 }
 
-function guardarCompra(){
+async function guardarCompra(){
     let idProveedor = document.getElementById("proveedor").value;
     let fecha = document.getElementById("fecha-compra").value;
+    let factura = document.getElementById("factura-compra").value.trim();
 
     if(idProveedor == "" || fecha == ""){
         mostrarMensajeEn("mensaje-compra", "Debe seleccionar el proveedor y la fecha de la compra.", false);
@@ -168,26 +205,51 @@ function guardarCompra(){
         return;
     }
 
-    compras.push({
-        id_compra: compras.length + 1,
-        id_proveedor: Number(idProveedor),
-        fecha: fecha,
-        total: calcularTotal(detalleActual),
-        detalle: detalleActual
-    });
+    let boton = document.getElementById("btn-compra");
+    bloquearBoton(boton, true);
+    try{
+        // El servidor guarda la compra, su detalle y las entradas de inventario en una sola transacción
+        let resultado = await llamarApi("api/compras.php", {
+            id_proveedor: Number(idProveedor),
+            fecha: fecha,
+            numero_factura: factura,
+            detalle: detalleActual
+        });
+        compras = resultado.compras;
 
-    detalleActual = [];
-    document.getElementById("proveedor").value = "";
-    document.getElementById("fecha-compra").value = "";
+        detalleActual = [];
+        document.getElementById("proveedor").value = "";
+        document.getElementById("fecha-compra").value = "";
+        document.getElementById("factura-compra").value = "";
 
-    mostrarDetalle();
-    mostrarCompras();
-    mostrarMensajeEn("mensaje-compra", "Compra registrada correctamente.", true);
+        mostrarDetalle();
+        mostrarCompras();
+        mostrarMensajeEn("mensaje-compra", resultado.mensaje, true);
+    }catch(error){
+        mostrarMensajeEn("mensaje-compra", error.message, false);
+    }
+    bloquearBoton(boton, false);
 }
 
 // Inicio de la página
-llenarSelect("proveedor", proveedores, "id_proveedor", "nombre");
-llenarSelect("producto-compra", productos, "id_producto", "nombre");
-mostrarProveedores();
-mostrarDetalle();
-mostrarCompras();
+async function iniciarCompras(){
+    try{
+        let catalogos = await llamarApi("api/catalogos.php");
+        let historial = await llamarApi("api/compras.php");
+
+        productos = catalogos.productos;
+        proveedores = catalogos.proveedores;
+        compras = historial.compras;
+
+        llenarSelect("proveedor", proveedores, "id_proveedor", "nombre");
+        llenarSelect("producto-compra", productos, "id_producto", "nombre");
+        mostrarProveedores();
+        mostrarDetalle();
+        mostrarCompras();
+    }catch(error){
+        mostrarMensajeEn("mensaje-compra", error.message, false);
+        mostrarMensajeEn("mensaje-proveedor", error.message, false);
+    }
+}
+
+iniciarCompras();

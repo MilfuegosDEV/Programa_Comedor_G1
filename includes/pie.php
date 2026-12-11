@@ -4,7 +4,7 @@
  *
  * Variables que puede definir la página:
  *   $scripts    Lista de archivos JS propios de la página.
- *               Ej: ['assets/js/datos-ejemplo.js', 'assets/js/inventario.js']
+ *               Ej: ['assets/js/api.js', 'assets/js/inventario.js']
  *   $usarTablas true para cargar jQuery + DataTables + assets/js/app.js
  */
 $scripts    = $scripts ?? [];
